@@ -1,0 +1,702 @@
+// Schéma ImmoGest
+// Convention : tous les montants sont en CENTIMES (Int). Jamais de Float.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Organisation
+// ---------------------------------------------------------------------------
+
+model Agence {
+  id            String   @id @default(cuid())
+  nom           String
+  siret         String   @unique
+  carteProCci   String? // n° carte professionnelle (loi Hoguet)
+  adresse       String
+  codePostal    String
+  ville         String
+  telephone     String?
+  email         String?
+  // Compteur du registre des mandats. Incrémenté en transaction, jamais décrémenté.
+  compteurMandat Int     @default(0)
+
+  users     User[]
+  contacts  Contact[]
+  biens     Bien[]
+  mandats   Mandat[]
+  baux      Bail[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+enum Role {
+  ADMIN
+  DIRECTEUR
+  NEGOCIATEUR
+  GESTIONNAIRE
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  nom          String
+  prenom       String
+  telephone    String?
+  role         Role      @default(NEGOCIATEUR)
+  actif        Boolean   @default(true)
+
+  agence   Agence @relation(fields: [agenceId], references: [id])
+  agenceId String
+
+  contacts Contact[] @relation("ContactResponsable")
+  biens    Bien[]    @relation("BienResponsable")
+  mandats  Mandat[]
+  visites  Visite[]
+  taches   Tache[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([agenceId])
+}
+
+// ---------------------------------------------------------------------------
+// CRM
+// ---------------------------------------------------------------------------
+
+enum TypeContact {
+  PROSPECT
+  ACQUEREUR
+  VENDEUR
+  PROPRIETAIRE
+  LOCATAIRE
+  GARANT
+  NOTAIRE
+  PRESTATAIRE
+}
+
+enum SourceContact {
+  SITE_WEB
+  PORTAIL
+  RECOMMANDATION
+  PASSAGE_AGENCE
+  TELEPHONE
+  PROSPECTION
+  AUTRE
+}
+
+model Contact {
+  id         String        @id @default(cuid())
+  types      TypeContact[] // un contact peut être vendeur ET acquéreur
+  civilite   String?
+  nom        String
+  prenom     String?
+  raisonSociale String?    // si personne morale (SCI, etc.)
+  email      String?
+  telephone  String?
+  adresse    String?
+  codePostal String?
+  ville      String?
+  source     SourceContact @default(AUTRE)
+  notes      String?
+
+  // RGPD : purge après 3 ans sans interaction
+  derniereInteraction DateTime?
+  consentementRgpd    Boolean   @default(false)
+
+  agence   Agence @relation(fields: [agenceId], references: [id])
+  agenceId String
+
+  responsable   User?   @relation("ContactResponsable", fields: [responsableId], references: [id])
+  responsableId String?
+
+  recherches       Recherche[]
+  biensProprietaire Bien[]     @relation("BienProprietaire")
+  mandats          Mandat[]
+  visites          Visite[]
+  offres           Offre[]
+  bauxLocataire    Bail[]      @relation("BailLocataire")
+  interactions     Interaction[]
+  documents        Document[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime? // soft-delete
+
+  @@index([agenceId, nom])
+}
+
+/// Critères de recherche d'un acquéreur/locataire — sert au rapprochement automatique.
+model Recherche {
+  id           String          @id @default(cuid())
+  transaction  TypeTransaction
+  typesBien    TypeBien[]
+  budgetMax    Int? // centimes
+  surfaceMin   Int? // m²
+  piecesMin    Int?
+  villes       String[]
+  active       Boolean         @default(true)
+
+  contact   Contact @relation(fields: [contactId], references: [id])
+  contactId String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([contactId])
+}
+
+enum TypeInteraction {
+  APPEL
+  EMAIL
+  SMS
+  RDV
+  VISITE
+  COURRIER
+}
+
+model Interaction {
+  id        String          @id @default(cuid())
+  type      TypeInteraction
+  sujet     String
+  contenu   String?
+  date      DateTime        @default(now())
+
+  contact   Contact @relation(fields: [contactId], references: [id])
+  contactId String
+
+  createdAt DateTime @default(now())
+
+  @@index([contactId, date])
+}
+
+// ---------------------------------------------------------------------------
+// Biens & annonces
+// ---------------------------------------------------------------------------
+
+enum TypeBien {
+  APPARTEMENT
+  MAISON
+  TERRAIN
+  LOCAL_COMMERCIAL
+  BUREAU
+  PARKING
+  IMMEUBLE
+  AUTRE
+}
+
+enum TypeTransaction {
+  VENTE
+  LOCATION
+}
+
+enum StatutBien {
+  BROUILLON
+  DISPONIBLE
+  SOUS_COMPROMIS
+  SOUS_OFFRE
+  LOUE
+  VENDU
+  RETIRE
+}
+
+/// Classes DPE et GES : A à G. Stockées en enum pour éviter les valeurs libres.
+enum ClasseEnergie {
+  A
+  B
+  C
+  D
+  E
+  F
+  G
+  VIERGE // DPE non applicable / non réalisé
+}
+
+model Bien {
+  id          String          @id @default(cuid())
+  reference   String // unique par agence
+  type        TypeBien
+  transaction TypeTransaction
+  statut      StatutBien      @default(BROUILLON)
+
+  titre       String
+  description String?
+
+  // Localisation
+  adresse     String
+  complement  String?
+  codePostal  String
+  ville       String
+  quartier    String?
+  latitude    Float?
+  longitude   Float?
+
+  // Caractéristiques
+  surfaceHabitable Int? // m²
+  surfaceTerrain   Int?
+  nbPieces         Int?
+  nbChambres       Int?
+  nbSallesDeBain   Int?
+  etage            Int?
+  nbEtages         Int?
+  anneeConstruction Int?
+  ascenseur        Boolean @default(false)
+  balcon           Boolean @default(false)
+  terrasse         Boolean @default(false)
+  cave             Boolean @default(false)
+  parking          Boolean @default(false)
+  meuble           Boolean @default(false)
+
+  // Financier — TOUT EN CENTIMES
+  prix              Int // prix de vente ou loyer mensuel hors charges
+  honoraires        Int? // montant des honoraires d'agence
+  honorairesACharge String? // "VENDEUR" | "ACQUEREUR" | "PARTAGE"
+  charges           Int? // charges mensuelles
+  taxeFonciere      Int?
+  depotGarantie     Int? // location uniquement
+
+  // Diagnostics — obligatoires pour publier une annonce
+  dpe            ClasseEnergie?
+  ges            ClasseEnergie?
+  dpeDateRealisation DateTime?
+  consommationEnergie Int? // kWh/m²/an
+
+  // Copropriété
+  enCopropriete   Boolean @default(false)
+  nbLots          Int?
+  chargesAnnuelles Int?
+  procedureEnCours Boolean @default(false)
+
+  agence   Agence @relation(fields: [agenceId], references: [id])
+  agenceId String
+
+  proprietaire   Contact? @relation("BienProprietaire", fields: [proprietaireId], references: [id])
+  proprietaireId String?
+
+  responsable   User?   @relation("BienResponsable", fields: [responsableId], references: [id])
+  responsableId String?
+
+  medias    Media[]
+  mandats   Mandat[]
+  annonces  Annonce[]
+  visites   Visite[]
+  offres    Offre[]
+  baux      Bail[]
+  documents Document[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([agenceId, reference])
+  @@index([agenceId, statut])
+  @@index([ville, transaction])
+}
+
+model Media {
+  id      String  @id @default(cuid())
+  url     String
+  type    String  @default("PHOTO") // PHOTO | PLAN | VIDEO | VISITE_360
+  legende String?
+  ordre   Int     @default(0)
+  principale Boolean @default(false)
+
+  bien   Bien   @relation(fields: [bienId], references: [id], onDelete: Cascade)
+  bienId String
+
+  createdAt DateTime @default(now())
+
+  @@index([bienId, ordre])
+}
+
+enum Portail {
+  SITE_AGENCE
+  SELOGER
+  LEBONCOIN
+  BIENICI
+  PAP
+  LOGICIMMO
+}
+
+enum StatutAnnonce {
+  BROUILLON
+  PUBLIEE
+  SUSPENDUE
+  EXPIREE
+}
+
+model Annonce {
+  id             String        @id @default(cuid())
+  portail        Portail
+  statut         StatutAnnonce @default(BROUILLON)
+  identifiantExterne String?   // id renvoyé par le portail
+  datePublication DateTime?
+  dateExpiration  DateTime?
+  nbVues          Int           @default(0)
+  nbContacts      Int           @default(0)
+  derniereErreur  String?
+
+  bien   Bien   @relation(fields: [bienId], references: [id], onDelete: Cascade)
+  bienId String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([bienId, portail])
+}
+
+// ---------------------------------------------------------------------------
+// Mandats — registre réglementé
+// ---------------------------------------------------------------------------
+
+enum TypeMandat {
+  SIMPLE
+  EXCLUSIF
+  SEMI_EXCLUSIF
+}
+
+enum StatutMandat {
+  ACTIF
+  EXPIRE
+  RESILIE
+  REALISE
+}
+
+model Mandat {
+  id             String       @id @default(cuid())
+  /// Numéro du registre des mandats : séquentiel et continu par agence.
+  /// Attribué en transaction via Agence.compteurMandat. IMMUABLE.
+  numeroRegistre Int
+  type           TypeMandat
+  transaction    TypeTransaction
+  statut         StatutMandat @default(ACTIF)
+
+  dateSignature  DateTime
+  dateDebut      DateTime
+  dureeMois      Int      @default(3)
+  dateFin        DateTime
+  /// Période d'irrévocabilité pour les mandats exclusifs (généralement 3 mois)
+  dateFinIrrevocabilite DateTime?
+
+  prixMandat        Int // prix convenu au mandat, en centimes
+  honorairesMontant Int
+  honorairesTauxBps Int? // taux en points de base (750 = 7,50 %)
+
+  motifResiliation String?
+  dateResiliation  DateTime?
+
+  agence   Agence @relation(fields: [agenceId], references: [id])
+  agenceId String
+
+  bien   Bien   @relation(fields: [bienId], references: [id])
+  bienId String
+
+  mandant   Contact @relation(fields: [mandantId], references: [id])
+  mandantId String
+
+  negociateur   User?   @relation(fields: [negociateurId], references: [id])
+  negociateurId String?
+
+  avenants  Avenant[]
+  documents Document[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime? // ne jamais supprimer physiquement
+
+  @@unique([agenceId, numeroRegistre])
+  @@index([bienId, statut])
+}
+
+model Avenant {
+  id          String   @id @default(cuid())
+  numero      Int
+  objet       String
+  ancienneValeur String?
+  nouvelleValeur String?
+  dateSignature DateTime
+
+  mandat   Mandat @relation(fields: [mandatId], references: [id])
+  mandatId String
+
+  createdAt DateTime @default(now())
+
+  @@unique([mandatId, numero])
+}
+
+// ---------------------------------------------------------------------------
+// Visites & offres
+// ---------------------------------------------------------------------------
+
+enum StatutVisite {
+  PLANIFIEE
+  REALISEE
+  ANNULEE
+  ABSENT
+}
+
+model Visite {
+  id          String       @id @default(cuid())
+  dateHeure   DateTime
+  dureeMinutes Int         @default(45)
+  statut      StatutVisite @default(PLANIFIEE)
+  compteRendu String?
+  interet     Int? // 1 à 5
+  bonVisiteSigne Boolean   @default(false)
+
+  bien   Bien   @relation(fields: [bienId], references: [id])
+  bienId String
+
+  contact   Contact @relation(fields: [contactId], references: [id])
+  contactId String
+
+  negociateur   User?   @relation(fields: [negociateurId], references: [id])
+  negociateurId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([bienId, dateHeure])
+}
+
+enum StatutOffre {
+  RECUE
+  TRANSMISE
+  ACCEPTEE
+  REFUSEE
+  CADUQUE
+  RETIREE
+}
+
+model Offre {
+  id             String      @id @default(cuid())
+  montant        Int // centimes
+  statut         StatutOffre @default(RECUE)
+  dateOffre      DateTime    @default(now())
+  dateValidite   DateTime?
+  conditionsSuspensives String?
+  financement    String? // COMPTANT | PRET | MIXTE
+  dateReponse    DateTime?
+  motifRefus     String?
+
+  bien   Bien   @relation(fields: [bienId], references: [id])
+  bienId String
+
+  acquereur   Contact @relation(fields: [acquereurId], references: [id])
+  acquereurId String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([bienId, statut])
+}
+
+// ---------------------------------------------------------------------------
+// Locations, baux et quittances
+// ---------------------------------------------------------------------------
+
+enum TypeBail {
+  NU_RESIDENCE_PRINCIPALE // 3 ans
+  MEUBLE_RESIDENCE_PRINCIPALE // 1 an
+  MOBILITE // 1 à 10 mois
+  ETUDIANT // 9 mois
+  COMMERCIAL // 3-6-9
+  SAISONNIER
+}
+
+enum StatutBail {
+  BROUILLON
+  ACTIF
+  PREAVIS
+  TERMINE
+  RESILIE
+}
+
+model Bail {
+  id          String     @id @default(cuid())
+  reference   String
+  type        TypeBail
+  statut      StatutBail @default(BROUILLON)
+
+  dateSignature DateTime
+  dateDebut     DateTime
+  dureeMois     Int
+  dateFin       DateTime
+  dateEffective DateTime? // sortie réelle si différente
+
+  // Montants en centimes
+  loyerHorsCharges Int
+  charges          Int  @default(0)
+  typeCharges      String @default("PROVISION") // PROVISION | FORFAIT
+  depotGarantie    Int
+  depotRestitue    Int?
+
+  jourEcheance     Int  @default(1) // jour du mois de l'appel de loyer
+
+  // Révision annuelle indexée sur l'IRL INSEE
+  indexationActive     Boolean @default(true)
+  irlTrimestreReference String? // ex. "2025-T2"
+  irlValeurReference    Float?  // valeur d'indice saisie, jamais calculée
+  dateProchaineRevision DateTime?
+
+  // Encadrement des loyers (communes concernées)
+  loyerReference       Int?
+  complementLoyer      Int?
+  justificationComplement String?
+
+  agence   Agence @relation(fields: [agenceId], references: [id])
+  agenceId String
+
+  bien   Bien   @relation(fields: [bienId], references: [id])
+  bienId String
+
+  locataire   Contact @relation("BailLocataire", fields: [locataireId], references: [id])
+  locataireId String
+
+  appelsLoyer AppelLoyer[]
+  quittances  Quittance[]
+  documents   Document[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([agenceId, reference])
+  @@index([bienId, statut])
+}
+
+enum StatutAppel {
+  A_EMETTRE
+  EMIS
+  PARTIELLEMENT_PAYE
+  SOLDE
+  IMPAYE
+}
+
+/// Appel de loyer mensuel. Une quittance ne peut être émise que si statut = SOLDE.
+model AppelLoyer {
+  id            String      @id @default(cuid())
+  periodeDebut  DateTime
+  periodeFin    DateTime
+  dateEmission  DateTime    @default(now())
+  dateEcheance  DateTime
+  statut        StatutAppel @default(A_EMETTRE)
+
+  montantLoyer   Int
+  montantCharges Int
+  montantAutres  Int @default(0)
+  montantTotal   Int
+  montantPaye    Int @default(0)
+
+  bail   Bail   @relation(fields: [bailId], references: [id])
+  bailId String
+
+  paiements Paiement[]
+  quittance Quittance?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([bailId, periodeDebut])
+  @@index([statut, dateEcheance])
+}
+
+enum MoyenPaiement {
+  VIREMENT
+  PRELEVEMENT
+  CHEQUE
+  ESPECES
+  CAF_APL
+}
+
+model Paiement {
+  id        String        @id @default(cuid())
+  montant   Int
+  moyen     MoyenPaiement
+  datePaiement DateTime
+  reference String?
+  notes     String?
+
+  appelLoyer   AppelLoyer @relation(fields: [appelLoyerId], references: [id])
+  appelLoyerId String
+
+  createdAt DateTime @default(now())
+
+  @@index([appelLoyerId])
+}
+
+/// Quittance de loyer. Émise UNIQUEMENT après encaissement intégral (art. 21 loi 89-462).
+/// Un paiement partiel donne lieu à un reçu, jamais à une quittance.
+model Quittance {
+  id           String   @id @default(cuid())
+  numero       String
+  periodeDebut DateTime
+  periodeFin   DateTime
+  dateEmission DateTime @default(now())
+
+  montantLoyer   Int
+  montantCharges Int
+  montantTotal   Int
+
+  urlPdf String?
+
+  bail   Bail   @relation(fields: [bailId], references: [id])
+  bailId String
+
+  appelLoyer   AppelLoyer @relation(fields: [appelLoyerId], references: [id])
+  appelLoyerId String     @unique
+
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+
+  @@unique([bailId, numero])
+}
+
+// ---------------------------------------------------------------------------
+// Transverse
+// ---------------------------------------------------------------------------
+
+model Document {
+  id       String  @id @default(cuid())
+  nom      String
+  type     String // DPE | MANDAT | BAIL | ETAT_DES_LIEUX | PIECE_IDENTITE | ...
+  url      String
+  taille   Int?
+  mimeType String?
+
+  contact   Contact? @relation(fields: [contactId], references: [id])
+  contactId String?
+  bien      Bien?    @relation(fields: [bienId], references: [id])
+  bienId    String?
+  mandat    Mandat?  @relation(fields: [mandatId], references: [id])
+  mandatId  String?
+  bail      Bail?    @relation(fields: [bailId], references: [id])
+  bailId    String?
+
+  createdAt DateTime @default(now())
+}
+
+model Tache {
+  id        String    @id @default(cuid())
+  titre     String
+  description String?
+  echeance  DateTime?
+  terminee  Boolean   @default(false)
+  priorite  Int       @default(2) // 1 haute, 2 normale, 3 basse
+
+  assigneA   User?   @relation(fields: [assigneAId], references: [id])
+  assigneAId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([assigneAId, terminee])
+}
